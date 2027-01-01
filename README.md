@@ -26,8 +26,14 @@ The workflow at `.github/workflows/build.yml` compiles the plugin and uploads tw
 2. **`DiceKingdomsUltrawide-thunderstore`** — Thunderstore / r2modman compatible `.zip` package.
 
 Before running the workflow, supply the 5 interop DLLs using **either** option:
-- **Recommended (keeps game DLLs out of git):** Zip the 5 DLLs, host the zip at a private/direct download URL, and add it as a GitHub repository secret named `INTEROP_ARCHIVE_URL` (*Settings → Secrets and variables → Actions*).
-- **Alternative:** Place the 5 DLLs inside a `libs/` directory at the root of the repository (e.g. `libs/UnityEngine.CoreModule.dll`).
+- **Option A (fastest — upload to repo):** Copy the 5 DLLs from `Dice Kingdoms\BepInEx\interop\` into a `libs/` folder at the root of your GitHub repo (`Add file → Upload files`) and commit.
+- **Option B (keep game DLLs out of git):** Zip the 5 DLLs with PowerShell, host the zip at a direct download URL, and add it as a GitHub repository secret named `INTEROP_ARCHIVE_URL` (*Settings → Secrets and variables → Actions*).
+
+```powershell
+$src = "C:\Program Files (x86)\Steam\steamapps\common\Dice Kingdoms\BepInEx\interop"
+$files = "UnityEngine.CoreModule.dll","UnityEngine.InputLegacyModule.dll","UnityEngine.UI.dll","UnityEngine.UIModule.dll","Il2Cppmscorlib.dll"
+Compress-Archive -Path ($files | ForEach-Object { Join-Path $src $_ }) -DestinationPath "$HOME\Desktop\dice-kingdoms-interop.zip" -Force
+```
 
 ## Building Locally
 With the **.NET 6.0 SDK** installed:

@@ -245,7 +245,7 @@ namespace DiceKingdomsUltrawide
 
         private void ApplyCanvasScalerFixes(float aspect)
         {
-            var scalers = UnityEngine.Object.FindObjectsOfType<CanvasScaler>(includeInactive: true);
+            var scalers = UnityEngine.Object.FindObjectsOfType<CanvasScaler>(true);
             if (scalers == null)
                 return;
 
@@ -320,7 +320,7 @@ namespace DiceKingdomsUltrawide
 
         private static void ApplyAspectRatioFitterFixes(float aspect)
         {
-            var fitters = UnityEngine.Object.FindObjectsOfType<AspectRatioFitter>(includeInactive: true);
+            var fitters = UnityEngine.Object.FindObjectsOfType<AspectRatioFitter>(true);
             if (fitters == null)
                 return;
 
