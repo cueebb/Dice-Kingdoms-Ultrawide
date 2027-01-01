@@ -1,6 +1,6 @@
 {
   "name": "DiceKingdomsUltrawide",
-  "version_number": "1.0.0",
+  "version_number": "1.1.0",
   "website_url": "",
   "description": "Adds native ultrawide (21:9, 24:10, 32:9) resolution, Hor+ camera scaling, black-bar removal, and CanvasScaler adjustments to Dice Kingdoms.",
   "dependencies": [

@@ -10,9 +10,37 @@ namespace DiceKingdomsUltrawide
     {
         private const float BaseAspect = 16f / 9f;
 
+        private readonly struct RectSnapshot
+        {
+            public readonly RectTransform? Rect;
+            public readonly Vector2 AnchorMin;
+            public readonly Vector2 AnchorMax;
+            public readonly Vector2 OffsetMin;
+            public readonly Vector2 OffsetMax;
+            public readonly Vector2 AnchoredPosition;
+            public readonly Vector2 Pivot;
+
+            public RectSnapshot(RectTransform rect)
+            {
+                Rect = rect;
+                AnchorMin = rect.anchorMin;
+                AnchorMax = rect.anchorMax;
+                OffsetMin = rect.offsetMin;
+                OffsetMax = rect.offsetMax;
+                AnchoredPosition = rect.anchoredPosition;
+                Pivot = rect.pivot;
+            }
+        }
+
         private readonly Dictionary<int, float> _originalOrthoSizes = new();
         private readonly Dictionary<int, float> _originalFovs = new();
+        private readonly Dictionary<int, RectSnapshot> _originalRects = new();
         private readonly HashSet<int> _patchedCanvases = new();
+        private readonly HashSet<int> _loggedRects = new();
+
+        private string[] _safeZoneKeywords = Array.Empty<string>();
+        private string[] _fullBleedExclusions = Array.Empty<string>();
+        private string[] _bottomLeftKeywords = Array.Empty<string>();
 
         private Action<Scene, LoadSceneMode>? _sceneLoadedHandler;
         private int _lastScreenWidth;
@@ -20,13 +48,15 @@ namespace DiceKingdomsUltrawide
         private float _nextAuditTime;
         private bool _isActive = true;
         private KeyCode _toggleKey = KeyCode.None;
+        private KeyCode _dumpUiKey = KeyCode.None;
 
         public UltrawideController(IntPtr ptr) : base(ptr) { }
 
         private void Start()
         {
             _isActive = Plugin.Instance.Enabled.Value;
-            ParseHotkey();
+            ParseHotkeys();
+            ParseKeywordLists();
 
             if (Plugin.Instance.ForceNativeResolution.Value && _isActive)
             {
@@ -56,11 +86,17 @@ namespace DiceKingdomsUltrawide
             }
 
             _patchedCanvases.Clear();
+            PruneDestroyedRects();
             ApplyAllFixes($"Scene:{scene.name}");
         }
 
         private void Update()
         {
+            if (_dumpUiKey != KeyCode.None && Input.GetKeyDown(_dumpUiKey))
+            {
+                DumpUiHierarchy();
+            }
+
             if (_toggleKey != KeyCode.None && Input.GetKeyDown(_toggleKey))
             {
                 _isActive = !_isActive;
@@ -73,11 +109,13 @@ namespace DiceKingdomsUltrawide
                     {
                         ApplyTargetResolution();
                     }
+                    ParseKeywordLists();
                     ApplyAllFixes("HotkeyToggleOn");
                 }
                 else
                 {
                     RestoreCameras();
+                    RestoreUiRects();
                 }
             }
 
@@ -94,24 +132,55 @@ namespace DiceKingdomsUltrawide
             }
         }
 
-        private void ParseHotkey()
+        private void ParseHotkeys()
         {
-            string raw = Plugin.Instance.ToggleHotkey.Value;
+            _toggleKey = ParseKeyCode(Plugin.Instance.ToggleHotkey.Value, "ToggleHotkey");
+            _dumpUiKey = ParseKeyCode(Plugin.Instance.DumpUiHotkey.Value, "DumpUiHotkey");
+        }
+
+        private static KeyCode ParseKeyCode(string raw, string settingName)
+        {
             if (string.IsNullOrWhiteSpace(raw) || raw.Equals("None", StringComparison.OrdinalIgnoreCase))
-            {
-                _toggleKey = KeyCode.None;
-                return;
-            }
+                return KeyCode.None;
 
             if (Enum.TryParse<KeyCode>(raw, ignoreCase: true, out var parsed))
+                return parsed;
+
+            Plugin.LoggerInstance.LogWarning($"Unrecognized {settingName} '{raw}'. Hotkey disabled.");
+            return KeyCode.None;
+        }
+
+        private void ParseKeywordLists()
+        {
+            _safeZoneKeywords = SplitKeywords(Plugin.Instance.SafeZoneKeywords.Value);
+            _fullBleedExclusions = SplitKeywords(Plugin.Instance.FullBleedExclusions.Value);
+            _bottomLeftKeywords = SplitKeywords(Plugin.Instance.BottomLeftKeywords.Value);
+        }
+
+        private static string[] SplitKeywords(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return Array.Empty<string>();
+
+            var parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries);
+            var list = new List<string>(parts.Length);
+            for (int i = 0; i < parts.Length; i++)
             {
-                _toggleKey = parsed;
+                string trimmed = parts[i].Trim().ToLowerInvariant();
+                if (trimmed.Length > 0)
+                    list.Add(trimmed);
             }
-            else
+            return list.ToArray();
+        }
+
+        private static bool MatchesAnyKeyword(string lowerName, string[] keywords)
+        {
+            for (int i = 0; i < keywords.Length; i++)
             {
-                _toggleKey = KeyCode.None;
-                Plugin.LoggerInstance.LogWarning($"Unrecognized ToggleHotkey '{raw}'. Hotkey disabled.");
+                if (lowerName.Contains(keywords[i]))
+                    return true;
             }
+            return false;
         }
 
         internal static FullScreenMode ParseFullScreenMode()
@@ -275,46 +344,231 @@ namespace DiceKingdomsUltrawide
                     }
                 }
 
-                if (Plugin.Instance.ConstrainHudTo16x9.Value && aspect > BaseAspect + 0.01f)
+                var rootCanvas = scaler.GetComponent<Canvas>();
+                if (rootCanvas != null && rootCanvas.isRootCanvas && aspect > BaseAspect + 0.01f)
                 {
-                    ConstrainSafeZone(scaler.GetComponent<Canvas>(), aspect);
+                    float safeRatio = Mathf.Clamp01(BaseAspect / aspect);
+                    float margin = (1f - safeRatio) * 0.5f;
+                    ApplyUiAnchorFixes(rootCanvas, margin);
                 }
             }
         }
 
-        private static void ConstrainSafeZone(Canvas? canvas, float aspect)
+        private void ApplyUiAnchorFixes(Canvas canvas, float margin)
         {
-            if (canvas == null || !canvas.isRootCanvas)
+            var rootRect = canvas.GetComponent<RectTransform>();
+            if (rootRect == null)
                 return;
 
-            var rect = canvas.GetComponent<RectTransform>();
-            if (rect == null)
+            bool constrainRoots = Plugin.Instance.ConstrainHudTo16x9.Value;
+            string bottomMode = (Plugin.Instance.BottomLeftFixMode.Value ?? "safezone_16x9").Trim().ToLowerInvariant();
+            float offsetThreshold = Math.Max(0f, Plugin.Instance.BottomLeftOffsetThreshold.Value);
+
+            if (!constrainRoots && bottomMode == "off")
                 return;
 
-            float safeRatio = Mathf.Clamp01(BaseAspect / aspect);
-            float margin = (1f - safeRatio) * 0.5f;
+            WalkUiTree(rootRect, depth: 0, maxDepth: 5, margin, constrainRoots, bottomMode, offsetThreshold);
+        }
 
-            for (int i = 0; i < rect.childCount; i++)
+        private void WalkUiTree(
+            RectTransform parent,
+            int depth,
+            int maxDepth,
+            float margin,
+            bool constrainRoots,
+            string bottomMode,
+            float offsetThreshold)
+        {
+            if (parent == null || depth >= maxDepth)
+                return;
+
+            int childCount = parent.childCount;
+            for (int i = 0; i < childCount; i++)
             {
-                var child = rect.GetChild(i) as RectTransform;
+                var childTransform = parent.GetChild(i);
+                if (childTransform == null)
+                    continue;
+
+                var child = childTransform.GetComponent<RectTransform>();
                 if (child == null)
                     continue;
 
                 string lowerName = child.name.ToLowerInvariant();
-                if (lowerName.Contains("background") || lowerName.Contains("backdrop") || lowerName.Contains("fade") || lowerName.Contains("blocker"))
+                if (MatchesAnyKeyword(lowerName, _fullBleedExclusions))
                     continue;
 
-                bool isFullStretch = child.anchorMin.x <= 0.01f && child.anchorMax.x >= 0.99f;
-                if (!isFullStretch)
-                    continue;
+                var orig = GetOrSnapshotRect(child);
 
-                if (lowerName.Contains("hud") || lowerName.Contains("safezone") || lowerName.Contains("topbar") || lowerName.Contains("bottombar"))
+                // 1) Clamp full-stretch root HUD containers to centered 16:9 safe zone.
+                // Stopping recursion here prevents double-shifting descendants inside the clamped container.
+                bool isFullStretch = orig.AnchorMin.x <= 0.02f && orig.AnchorMax.x >= 0.98f;
+                if (constrainRoots && depth == 0 && isFullStretch && MatchesAnyKeyword(lowerName, _safeZoneKeywords))
                 {
-                    child.anchorMin = new Vector2(margin, child.anchorMin.y);
-                    child.anchorMax = new Vector2(1f - margin, child.anchorMax.y);
-                    child.offsetMin = new Vector2(0f, child.offsetMin.y);
-                    child.offsetMax = new Vector2(0f, child.offsetMax.y);
+                    child.anchorMin = new Vector2(margin, orig.AnchorMin.y);
+                    child.anchorMax = new Vector2(1f - margin, orig.AnchorMax.y);
+                    child.offsetMin = new Vector2(orig.OffsetMin.x, orig.OffsetMin.y);
+                    child.offsetMax = new Vector2(orig.OffsetMax.x, orig.OffsetMax.y);
+                    LogRectFixOnce(child, $"Clamped root HUD '{child.name}' to 16:9 safe zone (margin={margin:F3}).");
+                    continue;
                 }
+
+                // 2) Fix bottom-left anchored menus (e.g. Level 1/2/3 building lists, keyhints/rotate prompts)
+                // that stayed pinned to the left edge or offset relative to (0,0) on ultrawide displays.
+                if (bottomMode != "off")
+                {
+                    bool parentHasLayout = parent.GetComponent<LayoutGroup>() != null;
+                    bool isBottomLeftAnchor = orig.AnchorMin.x <= 0.05f && orig.AnchorMax.x <= 0.05f && orig.AnchorMax.y <= 0.40f;
+
+                    if (!parentHasLayout && isBottomLeftAnchor)
+                    {
+                        bool nameMatches = MatchesAnyKeyword(lowerName, _bottomLeftKeywords);
+                        bool offsetLooksCentered = orig.AnchoredPosition.x >= offsetThreshold;
+
+                        if (nameMatches || offsetLooksCentered)
+                        {
+                            if (bottomMode == "force_center")
+                            {
+                                child.pivot = new Vector2(0.5f, orig.Pivot.y);
+                                child.anchorMin = new Vector2(0.5f, orig.AnchorMin.y);
+                                child.anchorMax = new Vector2(0.5f, orig.AnchorMax.y);
+                                child.anchoredPosition = new Vector2(0f, orig.AnchoredPosition.y);
+                                LogRectFixOnce(child, $"Centered bottom-left menu '{GetTransformPath(child)}' to bottom-center.");
+                            }
+                            else
+                            {
+                                // safezone_16x9: shift anchor horizontally by the 16:9 side margin while keeping
+                                // original anchoredPosition.x intact so animations and sibling layouts still work.
+                                child.anchorMin = new Vector2(orig.AnchorMin.x + margin, orig.AnchorMin.y);
+                                child.anchorMax = new Vector2(orig.AnchorMax.x + margin, orig.AnchorMax.y);
+                                LogRectFixOnce(child, $"Shifted bottom-left menu '{GetTransformPath(child)}' into 16:9 safe zone (+{margin:F3}).");
+                            }
+                            // Stop descending into this subtree so sibling items inside it don't get double-shifted
+                            continue;
+                        }
+                    }
+                }
+
+                // Continue scanning nested panels inside unconstrained containers
+                WalkUiTree(child, depth + 1, maxDepth, margin, constrainRoots, bottomMode, offsetThreshold);
+            }
+        }
+
+        private RectSnapshot GetOrSnapshotRect(RectTransform rect)
+        {
+            int id = rect.GetInstanceID();
+            if (!_originalRects.TryGetValue(id, out var snap))
+            {
+                snap = new RectSnapshot(rect);
+                _originalRects[id] = snap;
+            }
+            return snap;
+        }
+
+        private void LogRectFixOnce(RectTransform rect, string message)
+        {
+            if (!Plugin.Instance.DebugLogging.Value)
+                return;
+
+            int id = rect.GetInstanceID();
+            if (_loggedRects.Add(id))
+            {
+                Plugin.LoggerInstance.LogInfo(message);
+            }
+        }
+
+        private void PruneDestroyedRects()
+        {
+            var deadIds = new List<int>();
+            foreach (var kvp in _originalRects)
+            {
+                if (kvp.Value.Rect == null)
+                    deadIds.Add(kvp.Key);
+            }
+            for (int i = 0; i < deadIds.Count; i++)
+            {
+                _originalRects.Remove(deadIds[i]);
+                _loggedRects.Remove(deadIds[i]);
+            }
+        }
+
+        private void RestoreUiRects()
+        {
+            foreach (var kvp in _originalRects)
+            {
+                var snap = kvp.Value;
+                if (snap.Rect == null)
+                    continue;
+
+                snap.Rect.pivot = snap.Pivot;
+                snap.Rect.anchorMin = snap.AnchorMin;
+                snap.Rect.anchorMax = snap.AnchorMax;
+                snap.Rect.offsetMin = snap.OffsetMin;
+                snap.Rect.offsetMax = snap.OffsetMax;
+                snap.Rect.anchoredPosition = snap.AnchoredPosition;
+            }
+            _loggedRects.Clear();
+        }
+
+        private static string GetTransformPath(Transform transform)
+        {
+            var parts = new List<string>();
+            Transform? current = transform;
+            while (current != null)
+            {
+                parts.Add(current.name);
+                current = current.parent;
+            }
+            parts.Reverse();
+            return string.Join("/", parts);
+        }
+
+        private void DumpUiHierarchy()
+        {
+            var scalers = UnityEngine.Object.FindObjectsOfType<CanvasScaler>(true);
+            if (scalers == null || scalers.Length == 0)
+            {
+                Plugin.LoggerInstance.LogInfo("[UI Dump] No CanvasScaler objects found.");
+                return;
+            }
+
+            Plugin.LoggerInstance.LogInfo($"[UI Dump] Scanning {scalers.Length} CanvasScaler(s) at {Screen.width}x{Screen.height}:");
+            for (int i = 0; i < scalers.Length; i++)
+            {
+                var canvas = scalers[i]?.GetComponent<Canvas>();
+                if (canvas == null || !canvas.isRootCanvas)
+                    continue;
+
+                var rootRect = canvas.GetComponent<RectTransform>();
+                if (rootRect == null)
+                    continue;
+
+                Plugin.LoggerInstance.LogInfo($"  Canvas '{canvas.name}' size={rootRect.rect.size} active={canvas.gameObject.activeInHierarchy}");
+                DumpRectChildren(rootRect, depth: 1, maxDepth: 4);
+            }
+        }
+
+        private static void DumpRectChildren(RectTransform parent, int depth, int maxDepth)
+        {
+            if (depth > maxDepth)
+                return;
+
+            string indent = new string(' ', depth * 2);
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                var child = parent.GetChild(i)?.GetComponent<RectTransform>();
+                if (child == null)
+                    continue;
+
+                // Log top-level containers and any bottom-anchored elements for easy keyword tuning
+                bool interesting = depth <= 2 || child.anchorMax.y <= 0.40f;
+                if (interesting)
+                {
+                    Plugin.LoggerInstance.LogInfo(
+                        $"{indent}- {child.name} | active={child.gameObject.activeInHierarchy} | anchor=({child.anchorMin.x:F2},{child.anchorMin.y:F2})-({child.anchorMax.x:F2},{child.anchorMax.y:F2}) | pos={child.anchoredPosition} | size={child.sizeDelta}"
+                    );
+                }
+
+                DumpRectChildren(child, depth + 1, maxDepth);
             }
         }
 

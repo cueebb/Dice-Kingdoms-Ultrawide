@@ -13,7 +13,7 @@ namespace DiceKingdomsUltrawide
     {
         public const string PluginGuid = "com.community.dicekingdoms.ultrawide";
         public const string PluginName = "Dice Kingdoms Ultrawide";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         internal static ManualLogSource LoggerInstance { get; private set; } = null!;
         internal static Plugin Instance { get; private set; } = null!;
@@ -21,6 +21,7 @@ namespace DiceKingdomsUltrawide
         // General & Runtime Settings
         internal ConfigEntry<bool> Enabled { get; private set; } = null!;
         internal ConfigEntry<string> ToggleHotkey { get; private set; } = null!;
+        internal ConfigEntry<string> DumpUiHotkey { get; private set; } = null!;
         internal ConfigEntry<float> ReapplyIntervalSeconds { get; private set; } = null!;
         internal ConfigEntry<bool> DebugLogging { get; private set; } = null!;
 
@@ -45,6 +46,11 @@ namespace DiceKingdomsUltrawide
         internal ConfigEntry<int> ReferenceWidth { get; private set; } = null!;
         internal ConfigEntry<int> ReferenceHeight { get; private set; } = null!;
         internal ConfigEntry<bool> ConstrainHudTo16x9 { get; private set; } = null!;
+        internal ConfigEntry<string> SafeZoneKeywords { get; private set; } = null!;
+        internal ConfigEntry<string> FullBleedExclusions { get; private set; } = null!;
+        internal ConfigEntry<string> BottomLeftFixMode { get; private set; } = null!;
+        internal ConfigEntry<string> BottomLeftKeywords { get; private set; } = null!;
+        internal ConfigEntry<float> BottomLeftOffsetThreshold { get; private set; } = null!;
         internal ConfigEntry<bool> OverrideAspectRatioFitters { get; private set; } = null!;
 
         private Harmony? _harmony;
@@ -91,6 +97,13 @@ namespace DiceKingdomsUltrawide
                 "ToggleHotkey",
                 "F10",
                 "Unity KeyCode to toggle ultrawide adjustments on/off in real time (F9, F10, F11, F12, or None)."
+            );
+
+            DumpUiHotkey = Config.Bind(
+                "01. General",
+                "DumpUiHotkey",
+                "F8",
+                "Unity KeyCode to log active Canvas children and bottom-anchored UI RectTransforms to BepInEx/LogOutput.log (or None)."
             );
 
             ReapplyIntervalSeconds = Config.Bind(
@@ -216,7 +229,42 @@ namespace DiceKingdomsUltrawide
                 "04. UI",
                 "ConstrainHudTo16x9",
                 true,
-                "Constrain stretch-fill HUD roots to a centered 16:9 safe zone."
+                "Constrain stretch-fill HUD containers directly under root Canvases to a centered 16:9 safe zone."
+            );
+
+            SafeZoneKeywords = Config.Bind(
+                "04. UI",
+                "SafeZoneKeywords",
+                "hud,safezone,ui,ingame,gameui,gameplay,topbar,bottombar,overlay,interface,mainpanel,content",
+                "Comma-separated lowercase keywords for full-stretch root HUD containers to clamp to 16:9."
+            );
+
+            FullBleedExclusions = Config.Bind(
+                "04. UI",
+                "FullBleedExclusions",
+                "background,backdrop,fade,blocker,dimmer,vignette,blur,transition,splash,loading,cursor,modalbg,sky",
+                "Comma-separated lowercase keywords for full-screen layers that must remain edge-to-edge."
+            );
+
+            BottomLeftFixMode = Config.Bind(
+                "04. UI",
+                "BottomLeftFixMode",
+                "safezone_16x9",
+                "How to fix bottom-left anchored menus (e.g. Level 1/2/3 building lists, keyhints): safezone_16x9 (shift inward by 16:9 margin, preserves animations & sibling layout), force_center (pin directly to bottom-center), or off."
+            );
+
+            BottomLeftKeywords = Config.Bind(
+                "04. UI",
+                "BottomLeftKeywords",
+                "build,building,level,lvl,tier,construct,hint,keyhint,key,rotate,control,prompt,hotkey,shortcut,legend,toolbar,action,tooltip,deck,slot",
+                "Comma-separated lowercase keywords matching bottom-left menus (building lists, keyhints, rotate prompts, etc.)."
+            );
+
+            BottomLeftOffsetThreshold = Config.Bind(
+                "04. UI",
+                "BottomLeftOffsetThreshold",
+                120.0f,
+                "Also shift any bottom-left anchored panel inside an unconstrained full-width canvas if its original anchoredPosition.x is at least this many canvas units."
             );
 
             OverrideAspectRatioFitters = Config.Bind(
