@@ -1,0 +1,9 @@
+{
+  "name": "DiceKingdomsUltrawide",
+  "version_number": "1.0.0",
+  "website_url": "",
+  "description": "Adds native ultrawide (21:9, 24:10, 32:9) resolution, Hor+ camera scaling, black-bar removal, and CanvasScaler adjustments to Dice Kingdoms.",
+  "dependencies": [
+    "BepInEx-BepInExPack_IL2CPP-6.0.738"
+  ]
+}

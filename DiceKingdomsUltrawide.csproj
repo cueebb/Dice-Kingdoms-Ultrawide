@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>DiceKingdomsUltrawide</AssemblyName>
+    <RootNamespace>DiceKingdomsUltrawide</RootNamespace>
+    <Version>1.0.0</Version>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RestoreAdditionalProjectSources>
+      https://api.nuget.org/v3/index.json;
+      https://nuget.bepinex.dev/v3/index.json
+    </RestoreAdditionalProjectSources>
+
+    <!-- Override with -p:GameDir="..." or -p:InteropDir="..." -->
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Dice Kingdoms</GameDir>
+    <InteropDir Condition="'$(InteropDir)' == '' And Exists('$(MSBuildProjectDirectory)/libs')">$(MSBuildProjectDirectory)/libs</InteropDir>
+    <InteropDir Condition="'$(InteropDir)' == ''">$(GameDir)/BepInEx/interop</InteropDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" PrivateAssets="all" />
+    <PackageReference Include="HarmonyX" Version="2.*" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- IL2CPP interop assemblies from Dice Kingdoms/BepInEx/interop/ (or repo libs/ folder in CI) -->
+  <ItemGroup Condition="Exists('$(InteropDir)')">
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(InteropDir)/UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(InteropDir)/UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(InteropDir)/UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(InteropDir)/UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2Cppmscorlib">
+      <HintPath>$(InteropDir)/Il2Cppmscorlib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckInteropDir" BeforeTargets="PrepareForBuild">
+    <Error
+      Condition="!Exists('$(InteropDir)')"
+      Text="IL2CPP interop directory not found at '$(InteropDir)'. Copy the 5 required DLLs from Dice Kingdoms/BepInEx/interop/ into ./libs/, or pass -p:GameDir=&quot;PATH&quot; / -p:InteropDir=&quot;PATH&quot;."
+    />
+  </Target>
+
+  <!-- Auto-copy compiled DLL into BepInEx/plugins when building directly against a local game install -->
+  <Target Name="CopyToPlugins" AfterTargets="Build" Condition="Exists('$(GameDir)/BepInEx/plugins')">
+    <Copy
+      SourceFiles="$(TargetPath)"
+      DestinationFolder="$(GameDir)/BepInEx/plugins/DiceKingdomsUltrawide"
+      SkipUnchangedFiles="true"
+    />
+    <Message Text="Copied $(TargetFileName) to $(GameDir)/BepInEx/plugins/DiceKingdomsUltrawide" Importance="high" />
+  </Target>
+
+</Project>

@@ -1,0 +1,116 @@
+name: Build Dice Kingdoms Ultrawide Plugin
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build BepInEx 6 IL2CPP Plugin
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 6 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+
+      - name: Prepare IL2CPP interop assemblies
+        env:
+          INTEROP_ARCHIVE_URL: ${{ secrets.INTEROP_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          REQUIRED_DLLS=(
+            "UnityEngine.CoreModule.dll"
+            "UnityEngine.InputLegacyModule.dll"
+            "UnityEngine.UI.dll"
+            "UnityEngine.UIModule.dll"
+            "Il2Cppmscorlib.dll"
+          )
+
+          mkdir -p libs
+
+          missing=0
+          for dll in "${REQUIRED_DLLS[@]}"; do
+            if [ ! -f "libs/${dll}" ]; then
+              missing=1
+              break
+            fi
+          done
+
+          if [ "$missing" -eq 1 ] && [ -n "${INTEROP_ARCHIVE_URL}" ]; then
+            echo "Downloading interop DLL archive from INTEROP_ARCHIVE_URL..."
+            TMP_DIR="$(mktemp -d)"
+            curl -fsSL "${INTEROP_ARCHIVE_URL}" -o "${TMP_DIR}/interop.zip"
+            unzip -qo "${TMP_DIR}/interop.zip" -d "${TMP_DIR}/extracted"
+            find "${TMP_DIR}/extracted" -type f -name "*.dll" -exec cp -f {} libs/ \;
+            rm -rf "${TMP_DIR}"
+          fi
+
+          MISSING_LIST=()
+          for dll in "${REQUIRED_DLLS[@]}"; do
+            if [ ! -f "libs/${dll}" ]; then
+              MISSING_LIST+=("${dll}")
+            fi
+          done
+
+          if [ "${#MISSING_LIST[@]}" -gt 0 ]; then
+            echo "::error::Missing required IL2CPP interop assemblies in ./libs/: ${MISSING_LIST[*]}"
+            echo "Place these 5 DLLs from 'Dice Kingdoms/BepInEx/interop/' into ./libs/ OR provide a zip URL via the INTEROP_ARCHIVE_URL repository secret."
+            exit 1
+          fi
+
+          echo "All required IL2CPP interop assemblies are present in ./libs/."
+
+      - name: Restore NuGet dependencies
+        run: dotnet restore DiceKingdomsUltrawide.csproj
+
+      - name: Build plugin (Release)
+        run: |
+          dotnet build DiceKingdomsUltrawide.csproj \
+            --configuration Release \
+            --no-restore \
+            -p:InteropDir="${GITHUB_WORKSPACE}/libs"
+
+      - name: Package plugin and Thunderstore artifacts
+        run: |
+          set -euo pipefail
+          rm -rf dist DiceKingdomsUltrawide-thunderstore.zip
+
+          # Raw BepInEx folder layout
+          mkdir -p dist/BepInEx/plugins/DiceKingdomsUltrawide dist/BepInEx/config
+          cp bin/Release/net6.0/DiceKingdomsUltrawide.dll dist/BepInEx/plugins/DiceKingdomsUltrawide/
+          cp config/com.community.dicekingdoms.ultrawide.cfg dist/BepInEx/config/
+
+          # Thunderstore / r2modman package layout
+          mkdir -p dist/thunderstore/plugins/DiceKingdomsUltrawide dist/thunderstore/config
+          cp bin/Release/net6.0/DiceKingdomsUltrawide.dll dist/thunderstore/plugins/DiceKingdomsUltrawide/
+          cp config/com.community.dicekingdoms.ultrawide.cfg dist/thunderstore/config/
+          cp thunderstore/manifest.json dist/thunderstore/
+          cp README.md dist/thunderstore/
+
+          (cd dist/thunderstore && zip -r "${GITHUB_WORKSPACE}/DiceKingdomsUltrawide-thunderstore.zip" .)
+
+      - name: Upload BepInEx plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiceKingdomsUltrawide-plugin
+          path: dist/BepInEx/
+          retention-days: 30
+
+      - name: Upload Thunderstore package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiceKingdomsUltrawide-thunderstore
+          path: DiceKingdomsUltrawide-thunderstore.zip
+          retention-days: 30
