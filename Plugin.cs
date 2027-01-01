@@ -13,7 +13,7 @@ namespace DiceKingdomsUltrawide
     {
         public const string PluginGuid = "com.community.dicekingdoms.ultrawide";
         public const string PluginName = "Dice Kingdoms Ultrawide";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.2.0";
 
         internal static ManualLogSource LoggerInstance { get; private set; } = null!;
         internal static Plugin Instance { get; private set; } = null!;
@@ -51,6 +51,9 @@ namespace DiceKingdomsUltrawide
         internal ConfigEntry<string> BottomLeftFixMode { get; private set; } = null!;
         internal ConfigEntry<string> BottomLeftKeywords { get; private set; } = null!;
         internal ConfigEntry<float> BottomLeftOffsetThreshold { get; private set; } = null!;
+        internal ConfigEntry<bool> RightCenterCustomGameMenu { get; private set; } = null!;
+        internal ConfigEntry<string> RightCenterKeywords { get; private set; } = null!;
+        internal ConfigEntry<float> RightCenterEdgePadding { get; private set; } = null!;
         internal ConfigEntry<bool> OverrideAspectRatioFitters { get; private set; } = null!;
 
         private Harmony? _harmony;
@@ -265,6 +268,27 @@ namespace DiceKingdomsUltrawide
                 "BottomLeftOffsetThreshold",
                 120.0f,
                 "Also shift any bottom-left anchored panel inside an unconstrained full-width canvas if its original anchoredPosition.x is at least this many canvas units."
+            );
+
+            RightCenterCustomGameMenu = Config.Bind(
+                "04. UI",
+                "RightCenterCustomGameMenu",
+                true,
+                "Anchor the custom game / lobby settings menu to the middle-right screen edge on ultrawide displays so it does not cover player slots."
+            );
+
+            RightCenterKeywords = Config.Bind(
+                "04. UI",
+                "RightCenterKeywords",
+                "customgame,custom_game,custom game,gamesettings,game_settings,game settings,lobbysettings,lobby_settings,matchsettings,match_settings,worldsettings,world_settings,roomsettings,room_settings,createlobby,create_lobby,creategame,create_game,create game,skirmishsettings,setuppanel,gamesetup,game_setup,ruleset,difficulty_panel",
+                "Comma-separated lowercase keywords matching custom game / match settings panels to anchor to the right-center border."
+            );
+
+            RightCenterEdgePadding = Config.Bind(
+                "04. UI",
+                "RightCenterEdgePadding",
+                24.0f,
+                "Horizontal gap (in canvas units) between a right-centered menu and the right screen border."
             );
 
             OverrideAspectRatioFitters = Config.Bind(

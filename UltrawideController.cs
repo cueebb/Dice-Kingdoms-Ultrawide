@@ -19,6 +19,7 @@ namespace DiceKingdomsUltrawide
             public readonly Vector2 OffsetMax;
             public readonly Vector2 AnchoredPosition;
             public readonly Vector2 Pivot;
+            public readonly Vector2 SizeDelta;
 
             public RectSnapshot(RectTransform rect)
             {
@@ -29,6 +30,7 @@ namespace DiceKingdomsUltrawide
                 OffsetMax = rect.offsetMax;
                 AnchoredPosition = rect.anchoredPosition;
                 Pivot = rect.pivot;
+                SizeDelta = rect.sizeDelta;
             }
         }
 
@@ -41,6 +43,7 @@ namespace DiceKingdomsUltrawide
         private string[] _safeZoneKeywords = Array.Empty<string>();
         private string[] _fullBleedExclusions = Array.Empty<string>();
         private string[] _bottomLeftKeywords = Array.Empty<string>();
+        private string[] _rightCenterKeywords = Array.Empty<string>();
 
         private Action<Scene, LoadSceneMode>? _sceneLoadedHandler;
         private int _lastScreenWidth;
@@ -155,6 +158,7 @@ namespace DiceKingdomsUltrawide
             _safeZoneKeywords = SplitKeywords(Plugin.Instance.SafeZoneKeywords.Value);
             _fullBleedExclusions = SplitKeywords(Plugin.Instance.FullBleedExclusions.Value);
             _bottomLeftKeywords = SplitKeywords(Plugin.Instance.BottomLeftKeywords.Value);
+            _rightCenterKeywords = SplitKeywords(Plugin.Instance.RightCenterKeywords.Value);
         }
 
         private static string[] SplitKeywords(string raw)
@@ -363,11 +367,25 @@ namespace DiceKingdomsUltrawide
             bool constrainRoots = Plugin.Instance.ConstrainHudTo16x9.Value;
             string bottomMode = (Plugin.Instance.BottomLeftFixMode.Value ?? "safezone_16x9").Trim().ToLowerInvariant();
             float offsetThreshold = Math.Max(0f, Plugin.Instance.BottomLeftOffsetThreshold.Value);
+            bool anchorRightCenter = Plugin.Instance.RightCenterCustomGameMenu.Value;
+            float rightPadding = Math.Max(0f, Plugin.Instance.RightCenterEdgePadding.Value);
+            float canvasWidth = rootRect.rect.width > 0f ? rootRect.rect.width : Plugin.Instance.ReferenceWidth.Value / Mathf.Max(0.1f, 1f - 2f * margin);
 
-            if (!constrainRoots && bottomMode == "off")
+            if (!constrainRoots && bottomMode == "off" && !anchorRightCenter)
                 return;
 
-            WalkUiTree(rootRect, depth: 0, maxDepth: 5, margin, constrainRoots, bottomMode, offsetThreshold);
+            WalkUiTree(
+                rootRect,
+                depth: 0,
+                maxDepth: 5,
+                margin,
+                canvasWidth,
+                constrainRoots,
+                bottomMode,
+                offsetThreshold,
+                anchorRightCenter,
+                rightPadding
+            );
         }
 
         private void WalkUiTree(
@@ -375,9 +393,12 @@ namespace DiceKingdomsUltrawide
             int depth,
             int maxDepth,
             float margin,
+            float canvasWidth,
             bool constrainRoots,
             string bottomMode,
-            float offsetThreshold)
+            float offsetThreshold,
+            bool anchorRightCenter,
+            float rightPadding)
         {
             if (parent == null || depth >= maxDepth)
                 return;
@@ -398,9 +419,16 @@ namespace DiceKingdomsUltrawide
                     continue;
 
                 var orig = GetOrSnapshotRect(child);
+                bool parentHasLayout = parent.GetComponent<LayoutGroup>() != null;
+
+                // 0) Anchor custom game / lobby settings panels to the true right-center screen edge
+                // so they leave all player slots uncovered on ultrawide monitors.
+                if (anchorRightCenter && !parentHasLayout && TryAnchorRightCenter(child, lowerName, orig, extraRightOffset: 0f, rightPadding))
+                    continue;
 
                 // 1) Clamp full-stretch root HUD containers to centered 16:9 safe zone.
-                // Stopping recursion here prevents double-shifting descendants inside the clamped container.
+                // Stopping general recursion prevents double-shifting descendants, while still running a
+                // targeted pass for custom game settings panels that must dock to the outer 21:9 right edge.
                 bool isFullStretch = orig.AnchorMin.x <= 0.02f && orig.AnchorMax.x >= 0.98f;
                 if (constrainRoots && depth == 0 && isFullStretch && MatchesAnyKeyword(lowerName, _safeZoneKeywords))
                 {
@@ -409,6 +437,12 @@ namespace DiceKingdomsUltrawide
                     child.offsetMin = new Vector2(orig.OffsetMin.x, orig.OffsetMin.y);
                     child.offsetMax = new Vector2(orig.OffsetMax.x, orig.OffsetMax.y);
                     LogRectFixOnce(child, $"Clamped root HUD '{child.name}' to 16:9 safe zone (margin={margin:F3}).");
+
+                    if (anchorRightCenter)
+                    {
+                        float extraRightPx = canvasWidth * margin;
+                        ScanRightCenterMenus(child, depth + 1, maxDepth, extraRightPx, rightPadding);
+                    }
                     continue;
                 }
 
@@ -416,7 +450,6 @@ namespace DiceKingdomsUltrawide
                 // that stayed pinned to the left edge or offset relative to (0,0) on ultrawide displays.
                 if (bottomMode != "off")
                 {
-                    bool parentHasLayout = parent.GetComponent<LayoutGroup>() != null;
                     bool isBottomLeftAnchor = orig.AnchorMin.x <= 0.05f && orig.AnchorMax.x <= 0.05f && orig.AnchorMax.y <= 0.40f;
 
                     if (!parentHasLayout && isBottomLeftAnchor)
@@ -449,8 +482,80 @@ namespace DiceKingdomsUltrawide
                 }
 
                 // Continue scanning nested panels inside unconstrained containers
-                WalkUiTree(child, depth + 1, maxDepth, margin, constrainRoots, bottomMode, offsetThreshold);
+                WalkUiTree(
+                    child,
+                    depth + 1,
+                    maxDepth,
+                    margin,
+                    canvasWidth,
+                    constrainRoots,
+                    bottomMode,
+                    offsetThreshold,
+                    anchorRightCenter,
+                    rightPadding
+                );
             }
+        }
+
+        private void ScanRightCenterMenus(RectTransform parent, int depth, int maxDepth, float extraRightOffset, float rightPadding)
+        {
+            if (parent == null || depth >= maxDepth)
+                return;
+
+            int childCount = parent.childCount;
+            for (int i = 0; i < childCount; i++)
+            {
+                var childTransform = parent.GetChild(i);
+                if (childTransform == null)
+                    continue;
+
+                var child = childTransform.GetComponent<RectTransform>();
+                if (child == null)
+                    continue;
+
+                string lowerName = child.name.ToLowerInvariant();
+                if (MatchesAnyKeyword(lowerName, _fullBleedExclusions))
+                    continue;
+
+                var orig = GetOrSnapshotRect(child);
+                bool parentHasLayout = parent.GetComponent<LayoutGroup>() != null;
+
+                if (!parentHasLayout && TryAnchorRightCenter(child, lowerName, orig, extraRightOffset, rightPadding))
+                    continue;
+
+                ScanRightCenterMenus(child, depth + 1, maxDepth, extraRightOffset, rightPadding);
+            }
+        }
+
+        private bool TryAnchorRightCenter(RectTransform child, string lowerName, RectSnapshot orig, float extraRightOffset, float rightPadding)
+        {
+            if (!MatchesAnyKeyword(lowerName, _rightCenterKeywords))
+                return false;
+
+            // Skip full-screen/root stretch containers and tiny buttons/icons
+            float anchorSpanX = orig.AnchorMax.x - orig.AnchorMin.x;
+            if (anchorSpanX >= 0.85f)
+                return false;
+
+            float width = child.rect.width;
+            float height = child.rect.height;
+            if (width > 0f && height > 0f && (width < 180f || height < 140f))
+                return false;
+
+            // Preserve the panel's original visual width/height even if it previously used stretch anchors
+            Vector2 originalSize = width > 0f && height > 0f ? new Vector2(width, height) : orig.SizeDelta;
+
+            child.pivot = new Vector2(1f, 0.5f);
+            child.anchorMin = new Vector2(1f, 0.5f);
+            child.anchorMax = new Vector2(1f, 0.5f);
+            child.sizeDelta = originalSize;
+            child.anchoredPosition = new Vector2(extraRightOffset - rightPadding, 0f);
+
+            LogRectFixOnce(
+                child,
+                $"Anchored custom game menu '{GetTransformPath(child)}' to right-center border (x={child.anchoredPosition.x:F1})."
+            );
+            return true;
         }
 
         private RectSnapshot GetOrSnapshotRect(RectTransform rect)
@@ -502,6 +607,7 @@ namespace DiceKingdomsUltrawide
                 snap.Rect.pivot = snap.Pivot;
                 snap.Rect.anchorMin = snap.AnchorMin;
                 snap.Rect.anchorMax = snap.AnchorMax;
+                snap.Rect.sizeDelta = snap.SizeDelta;
                 snap.Rect.offsetMin = snap.OffsetMin;
                 snap.Rect.offsetMax = snap.OffsetMax;
                 snap.Rect.anchoredPosition = snap.AnchoredPosition;
@@ -559,12 +665,21 @@ namespace DiceKingdomsUltrawide
                 if (child == null)
                     continue;
 
-                // Log top-level containers and any bottom-anchored elements for easy keyword tuning
-                bool interesting = depth <= 2 || child.anchorMax.y <= 0.40f;
+                // Log top-level containers, bottom-anchored elements, and settings/lobby/player panels
+                string lower = child.name.ToLowerInvariant();
+                bool interesting =
+                    depth <= 2 ||
+                    child.anchorMax.y <= 0.40f ||
+                    lower.Contains("setting") ||
+                    lower.Contains("custom") ||
+                    lower.Contains("lobby") ||
+                    lower.Contains("create") ||
+                    lower.Contains("player") ||
+                    lower.Contains("setup");
                 if (interesting)
                 {
                     Plugin.LoggerInstance.LogInfo(
-                        $"{indent}- {child.name} | active={child.gameObject.activeInHierarchy} | anchor=({child.anchorMin.x:F2},{child.anchorMin.y:F2})-({child.anchorMax.x:F2},{child.anchorMax.y:F2}) | pos={child.anchoredPosition} | size={child.sizeDelta}"
+                        $"{indent}- {child.name} | active={child.gameObject.activeInHierarchy} | anchor=({child.anchorMin.x:F2},{child.anchorMin.y:F2})-({child.anchorMax.x:F2},{child.anchorMax.y:F2}) | pos={child.anchoredPosition} | size={child.rect.size}"
                     );
                 }
 
